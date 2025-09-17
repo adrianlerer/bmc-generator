@@ -4,6 +4,7 @@ class BMCGenerator {
         this.currentView = 'dashboard';
         this.currentBMC = null;
         this.currentVPC = null;
+        this.useLocalStorage = false; // Will be set after detecting API availability
         this.bmcBlocks = [
             { id: 'key_partnerships', title: 'Key Partnerships', description: '¿Quiénes son nuestros socios clave?' },
             { id: 'key_activities', title: 'Key Activities', description: '¿Cuáles son nuestras actividades clave?' },
@@ -99,15 +100,33 @@ class BMCGenerator {
 
     async loadDashboard() {
         try {
-            // Load Business Models
-            const bmcResponse = await axios.get('/api/business-models');
-            this.displayBusinessModels(bmcResponse.data.data);
+            let bmcData, vpcData;
             
-            // Load Value Propositions
-            const vpcResponse = await axios.get('/api/value-propositions');
-            this.displayValuePropositions(vpcResponse.data.data);
+            if (this.useLocalStorage) {
+                // Use localStorage fallback
+                bmcData = window.localDB.getBusinessModels();
+                vpcData = window.localDB.getValuePropositions();
+            } else {
+                try {
+                    // Try API first
+                    const bmcResponse = await axios.get('/api/business-models');
+                    const vpcResponse = await axios.get('/api/value-propositions');
+                    bmcData = bmcResponse.data.data;
+                    vpcData = vpcResponse.data.data;
+                } catch (apiError) {
+                    console.log('API not available, using localStorage');
+                    this.useLocalStorage = true;
+                    bmcData = window.localDB.getBusinessModels();
+                    vpcData = window.localDB.getValuePropositions();
+                }
+            }
+            
+            this.displayBusinessModels(bmcData);
+            this.displayValuePropositions(vpcData);
         } catch (error) {
             console.error('Error loading dashboard:', error);
+            // Show user-friendly message
+            this.showMessage('Bienvenido! Los datos se guardarán localmente en tu navegador.', 'info');
         }
     }
 
@@ -316,8 +335,24 @@ class BMCGenerator {
 
     async editBMC(id) {
         try {
-            const response = await axios.get(`/api/business-models/${id}`);
-            const bmc = response.data.data;
+            let bmc;
+            
+            if (this.useLocalStorage) {
+                bmc = window.localDB.getBusinessModel(id);
+            } else {
+                try {
+                    const response = await axios.get(`/api/business-models/${id}`);
+                    bmc = response.data.data;
+                } catch (apiError) {
+                    this.useLocalStorage = true;
+                    bmc = window.localDB.getBusinessModel(id);
+                }
+            }
+            
+            if (!bmc) {
+                alert('Business Model Canvas no encontrado');
+                return;
+            }
             
             this.currentBMC = bmc;
             document.getElementById('bmc-name').value = bmc.name || '';
@@ -362,32 +397,58 @@ class BMCGenerator {
         });
         
         try {
-            let response;
-            if (this.currentBMC?.id) {
-                // Update existing
-                response = await axios.put(`/api/business-models/${this.currentBMC.id}`, {
-                    name, description, canvas
-                });
+            if (this.useLocalStorage) {
+                // Use localStorage
+                if (this.currentBMC?.id) {
+                    // Update existing
+                    window.localDB.updateBusinessModel(this.currentBMC.id, {
+                        name, description, canvas
+                    });
+                } else {
+                    // Create new
+                    const newBMC = window.localDB.createBusinessModel({ name, description });
+                    window.localDB.updateBusinessModel(newBMC.id, {
+                        name, description, canvas
+                    });
+                    this.currentBMC = newBMC;
+                }
+                
+                this.showMessage('Business Model Canvas guardado exitosamente', 'success');
+                this.loadDashboard();
             } else {
-                // Create new
-                response = await axios.post('/api/business-models', {
-                    name, description
-                });
-                
-                const newId = response.data.data.id;
-                // Save canvas data
-                await axios.put(`/api/business-models/${newId}`, {
-                    name, description, canvas
-                });
-                
-                this.currentBMC = { id: newId, name, description };
+                try {
+                    let response;
+                    if (this.currentBMC?.id) {
+                        // Update existing
+                        response = await axios.put(`/api/business-models/${this.currentBMC.id}`, {
+                            name, description, canvas
+                        });
+                    } else {
+                        // Create new
+                        response = await axios.post('/api/business-models', {
+                            name, description
+                        });
+                        
+                        const newId = response.data.data.id;
+                        // Save canvas data
+                        await axios.put(`/api/business-models/${newId}`, {
+                            name, description, canvas
+                        });
+                        
+                        this.currentBMC = { id: newId, name, description };
+                    }
+                    
+                    this.showMessage('Business Model Canvas guardado exitosamente', 'success');
+                    this.loadDashboard();
+                } catch (apiError) {
+                    // Fallback to localStorage
+                    this.useLocalStorage = true;
+                    await this.saveBMC(); // Recursive call with localStorage
+                }
             }
-            
-            alert('Business Model Canvas guardado exitosamente');
-            this.loadDashboard();
         } catch (error) {
             console.error('Error saving BMC:', error);
-            alert('Error al guardar el Business Model Canvas');
+            this.showMessage('Error al guardar el Business Model Canvas', 'error');
         }
     }
 
@@ -825,7 +886,51 @@ class BMCGenerator {
         }
     }
 
+    showMessage(text, type = 'info') {
+        // Remove any existing messages
+        const existingMessage = document.querySelector('.toast-message');
+        if (existingMessage) {
+            existingMessage.remove();
+        }
+        
+        // Create new message
+        const message = document.createElement('div');
+        message.className = `toast-message fixed top-4 right-4 px-4 py-2 rounded-lg text-white font-medium z-50 transform translate-x-full transition-transform duration-300`;
+        
+        switch(type) {
+            case 'success':
+                message.classList.add('bg-green-600');
+                message.innerHTML = `<i class="fas fa-check-circle mr-2"></i>${text}`;
+                break;
+            case 'error':
+                message.classList.add('bg-red-600');
+                message.innerHTML = `<i class="fas fa-exclamation-circle mr-2"></i>${text}`;
+                break;
+            default:
+                message.classList.add('bg-blue-600');
+                message.innerHTML = `<i class="fas fa-info-circle mr-2"></i>${text}`;
+        }
+        
+        document.body.appendChild(message);
+        
+        // Show message
+        setTimeout(() => {
+            message.classList.remove('translate-x-full');
+        }, 100);
+        
+        // Hide message
+        setTimeout(() => {
+            message.classList.add('translate-x-full');
+            setTimeout(() => {
+                if (message.parentNode) {
+                    message.parentNode.removeChild(message);
+                }
+            }, 300);
+        }, 3000);
+    }
+
     escapeHtml(text) {
+        if (!text) return '';
         const map = {
             '&': '&amp;',
             '<': '&lt;',
